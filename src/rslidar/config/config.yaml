@@ -19,7 +19,7 @@ lidar:
       tail_layer_bytes: 0          #  Bytes of tail layer. thers is no tail layer if it is 0
 
 
-      min_distance: 0.0            #  Minimum distance of point cloud
+      min_distance: 0.2            #  Minimum distance of point cloud
       max_distance: 200            #  Maximum distance of point cloud
       use_lidar_clock: true        #  true--Use the lidar clock as the message timestamp
                                    #  false-- Use the system clock as the timestamp
@@ -62,7 +62,7 @@ costmap: # nav2 costmap.yaml names, see src/rslidar/node/costmap_2d.rs
   sensor_y: 0.0
   sensor_z: 0.6                  #  LiDAR mount height above the ground (m). The only place it's set:
                                    #  the driver ground filter, costmap and zenoh_viz all derive from it
-  height_filter_enabled: true      #  drop ground returns (below min_obstacle_height) in the driver, before segmentation
+  height_filter_enabled: false      #  drop ground returns (below min_obstacle_height) in the driver, before segmentation
   min_obstacle_height: 0.0         #  above the ground (m); lower returns are treated as ground
   max_obstacle_height: 2.0         #  above the ground (m)
   obstacle_max_range: 15.0

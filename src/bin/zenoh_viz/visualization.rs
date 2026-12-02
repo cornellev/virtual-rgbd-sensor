@@ -672,6 +672,8 @@ pub fn drain_latest_cloud(
                 intensity_color(p)
             } else if *mode == CloudColorMode::Range {
                 range_color(p)
+            } else if p.cluster == virtual_rgbd_sensor::segmentation::GROUND_ID {
+                Color::srgb(0.45, 0.33, 0.2) // ground: brown
             } else if p.cluster < 0 {
                 Color::srgb(0.4, 0.4, 0.4)
             } else {

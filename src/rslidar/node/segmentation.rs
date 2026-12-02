@@ -83,6 +83,9 @@ pub struct RangeNode {
     pub z : f32,
     pub intensity : f32,
     pub range : f32,
+    /// Calibrated vertical angle of the beam, hundredths of a degree
+    /// (negative = below horizontal). Same unit as `azimuth_centideg`.
+    pub elevation_centideg : i32,
     pub azimuth_centideg : i32,
     pub point_idx : i32,
     pub valid : bool,
@@ -91,6 +94,20 @@ pub struct RangeNode {
 }
 
 impl RangeNode {
+    pub fn is_ground(&self) -> bool {
+        self.beta == GROUND_ID
+    }
+
+    /// Valid and not ground: what first/second segmentation cluster.
+    pub fn segmentable(&self) -> bool {
+        self.valid && !self.is_ground()
+    }
+
+    /// `elevation_centideg` in radians, ready for `sin`/`cos`.
+    pub fn elevation_rad(&self) -> f32 {
+        (self.elevation_centideg as f32 / 100.0).to_radians()
+    }
+
     pub fn new() -> Self {
         Self {
             x : 0.0,
@@ -98,7 +115,8 @@ impl RangeNode {
             z : 0.0,
             intensity : 0.0,
             range : 0.0,
-            azimuth_centideg : 0,
+            elevation_centideg : 0,
+            azimuth_centideg : 0, 
             point_idx : -1,
             valid : false,
             alpha : -1,
@@ -142,6 +160,10 @@ impl GraphNode {
     }
 }
 
+/// `RangeNode::beta` for nodes `ground_seg::label_ground` labelled ground.
+/// -1 stays "valid but unclustered"; real cluster ids are >= 0.
+pub const GROUND_ID: i32 = -2;
+
 pub const NUM_RINGS: usize = 32;
 pub const AZ_RES_CENTIDEG: i32 = 10;
 pub const NUM_COLS: usize = (36000 / AZ_RES_CENTIDEG) as usize;
@@ -177,6 +199,7 @@ impl RangeGraph {
     pub fn insert(
         &mut self,
         ring: usize,
+        elevation_centideg: i32,
         azimuth_centideg: i32,
         x: f32, y: f32, z: f32,
         intensity: f32,
@@ -187,7 +210,7 @@ impl RangeGraph {
         let idx = ring * NUM_COLS + col;
         let cell = &mut self.nodes[idx];
         if !cell.valid || range < cell.range {
-            *cell = RangeNode { x, y, z, intensity, range, azimuth_centideg, point_idx, valid: true, alpha: -1, beta: -1 };
+            *cell = RangeNode { x, y, z, intensity, range, elevation_centideg, azimuth_centideg, point_idx, valid: true, alpha: -1, beta: -1 };
         }
     }
 
@@ -207,7 +230,7 @@ impl RangeGraph {
     fn nearest_valid(&self, ring: usize, col: usize, step: usize) -> Option<usize> {
         (1..=MAX_NEIGHBOR_COLS)
             .map(|k| ring * NUM_COLS + (col + k * step) % NUM_COLS)
-            .find(|&idx| self.nodes[idx].valid)
+            .find(|&idx| self.nodes[idx].segmentable())
     }
 
     fn get_vecs(&mut self, idx_cur : usize, idx_pre : usize, ring : usize) -> Option<[Vector2<f32>; 2]> {
@@ -280,7 +303,7 @@ impl RangeGraph {
 
             for j in 0..NUM_COLS {
                 let idx = i * NUM_COLS + j;
-                if !self.nodes[idx].valid {
+                if !self.nodes[idx].segmentable() {
                     continue;
                 }
 
@@ -323,8 +346,8 @@ impl RangeGraph {
                 }
             }
 
-            let first_j = (0..NUM_COLS).find(|&j| self.nodes[i * NUM_COLS + j].valid);
-            let last_j = (0..NUM_COLS).rev().find(|&j| self.nodes[i * NUM_COLS + j].valid);
+            let first_j = (0..NUM_COLS).find(|&j| self.nodes[i * NUM_COLS + j].segmentable());
+            let last_j = (0..NUM_COLS).rev().find(|&j| self.nodes[i * NUM_COLS + j].segmentable());
             if let (Some(first_j), Some(last_j)) = (first_j, last_j) {
                 let first_idx = i * NUM_COLS + first_j;
                 let last_idx = i * NUM_COLS + last_j;

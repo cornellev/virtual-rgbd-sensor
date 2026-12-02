@@ -432,6 +432,8 @@ impl RsHeliosDecoder {
                         (p.seg_enabled, p.th_d, p.th_z_deg, p.th_v_base, p.th_v_slope, p.min_cluster_points, p.min_gap_m)
                     };
                     if seg_enabled {
+                        // Ground first, so both segmentation passes skip it.
+                        crate::ground_seg::label_ground(&mut finished_graph);
                         finished_graph.first_segmentation(&mut self.set_graph, th_d, th_z_deg.to_radians(), min_gap_m);
                         self.set_graph.second_segmentation(&mut finished_graph, th_v_base, th_v_slope, min_cluster_points);
                     }
@@ -477,6 +479,7 @@ impl RsHeliosDecoder {
                     let point_idx = self.points.len() as i32;
                     self.range_graph.insert(
                         ring,
+                        angle_vert, // centidegrees, straight from DIFOP calibration
                         azimuth_round(angle_horiz_final),
                         x, y, z, intensity.into(),
                         distance,

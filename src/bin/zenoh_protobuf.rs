@@ -334,7 +334,7 @@ fn run_decoder(
                     let global_ms = global_start.elapsed().as_secs_f64() * 1e3;
                     if frame_count % GLOBAL_PUBLISH_EVERY == 0 {
                         let h = global.header(stamp, WORLD_FRAME);
-                        global.put(&encode_costmap(h, global_map.grid()));
+                        global.put(&encode_costmap(h, &global_map.grid()));
                         let diff = global_map.take_diff();
                         let h = diff_topic.header(stamp, WORLD_FRAME);
                         diff_topic.put(&encode_diff(h, &diff));

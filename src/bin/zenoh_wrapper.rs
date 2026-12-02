@@ -371,7 +371,7 @@ fn run_decoder(
                     let global_ms = global_start.elapsed().as_secs_f64() * 1e3;
                     if frame_count % GLOBAL_PUBLISH_EVERY == 0 {
                         if let Err(error) = pub_global_costmap
-                            .put(encode_costmap(&cloud.header, global_map.grid()))
+                            .put(encode_costmap(&cloud.header, &global_map.grid()))
                             .wait() {
                             eprintln!("rslidar: publish global costmap: {error}");
                         }

@@ -11,6 +11,7 @@
 // robot footprint is just `robot_radius`.
 
 use nalgebra::Vector3;
+use std::collections::HashMap;
 
 use crate::inflation_layer::InflationLayer;
 use crate::obstacle_layer::ObstacleLayer;
@@ -267,37 +268,125 @@ impl Costmap {
     }
 }
 
+// CHUNKS
+pub const CHUNK_CELLS: usize = 64;
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct ChunkId { pub x: i32, pub y: i32 } // the origin (0,0) in global frame
+// simply represents where the car originally started, it is not a top left corner or anything
+
+enum Chunk {
+    Dense(Costmap2D),
+    // Uniform(u8)
+}
+
+// simplified version of ChunkMetadata in ALGOS.md
+// struct ChunkMetadata {
+//     resolution: f32,
+//     complexity: f32,
+//     chunk: Chunk
+// }
+
 /// World-frame occupancy accumulated over revolutions with FOV clearing:
 /// each revolution, world cells the local map observed (FREE or LETHAL) take
 /// the new value; cells it didn't observe keep their history.
 pub struct GlobalMap {
-    grid: Costmap2D,
+    resolution: f32,
+    chunks: HashMap<ChunkId, Chunk>, // want a way such that when others access the globalmap,
+    // they directly get the grid? idk
     /// Where the lidar sits in the local map's own coordinates.
     sensor_x: f32,
     sensor_y: f32,
-    pending: Vec<Diff>
+    pending: Vec<(i64, i64, u8, u8)>
 }
 
 impl GlobalMap {
     pub fn new(params: &CostmapParams) -> Self {
-        let size_x = (params.global_width / params.resolution).round() as usize;
-        let size_y = (params.global_height / params.resolution).round() as usize;
         Self {
-            grid: Costmap2D::new(
-                size_x, size_y, params.resolution, params.global_origin_x, params.global_origin_y, NO_INFORMATION,
-            ),
+            resolution: params.resolution,
+            chunks: HashMap::new(),
             sensor_x: params.sensor_x,
             sensor_y: params.sensor_y,
             pending: Vec::new()
         }
     }
 
-    pub fn grid(&self) -> &Costmap2D {
-        &self.grid
+    pub fn cost_at(&self, wx: f32, wy: f32) -> u8 {
+        let (id, cx, cy) = self.get_chunk_id(wx, wy);
+        match self.chunks.get(&id) {
+            Some(Chunk::Dense(c)) => c.data[c.index(cx, cy)],
+            None => NO_INFORMATION
+        }
+    }
+
+    pub fn resolution(&self) -> f32 {
+        self.resolution
+    }
+
+    fn chunk_bounds(&self) -> Option<(i32, i32, i32, i32)> {
+        let xs = self.chunks.keys().map(|id| id.x);
+        let ys = self.chunks.keys().map(|id| id.y);
+        Some((xs.clone().min()?, xs.max()?, ys.clone().min()?, ys.max()?))
+    }
+
+    pub fn grid(&self) -> Costmap2D {
+        let n = CHUNK_CELLS as i32;
+        let size = CHUNK_CELLS as f32 * self.resolution;
+        let Some((x_min, x_max, y_min, y_max)) = self.chunk_bounds() else {
+            return Costmap2D::new(0, 0, self.resolution, 0.0, 0.0, NO_INFORMATION);
+        };
+        let size_x = ((x_max - x_min + 1) * n) as usize;
+        let size_y = ((y_max - y_min + 1) * n) as usize;
+        let mut grid = Costmap2D::new(
+            size_x, size_y, self.resolution, x_min as f32 * size, y_min as f32 * size, NO_INFORMATION,
+        );
+        for (id, Chunk::Dense(c)) in &self.chunks {
+            let (ox, oy) = (((id.x - x_min) * n) as usize, ((id.y - y_min) * n) as usize);
+            for my in 0..CHUNK_CELLS {
+                let dst = grid.index(ox, oy + my);
+                grid.data[dst..dst + CHUNK_CELLS]
+                    .copy_from_slice(&c.data[my * CHUNK_CELLS..(my + 1) * CHUNK_CELLS]);
+            }
+        }
+        grid
+    }
+
+    pub fn get_chunk_id(&self, wx: f32, wy: f32) -> (ChunkId, usize, usize) {
+        // converts world coordinates to chunkid
+        let gx = (wx / self.resolution).floor() as i64;
+        let gy = (wy / self.resolution).floor() as i64;
+        let n = CHUNK_CELLS as i64;
+        (
+            ChunkId { x: gx.div_euclid(n) as i32, y: gy.div_euclid(n) as i32 },
+            gx.rem_euclid(n) as usize,
+            gy.rem_euclid(n) as usize
+        )
+    }
+
+    pub fn chunk_mut(&mut self, id: ChunkId) -> &mut Costmap2D {
+        let size = CHUNK_CELLS as f32 * self.resolution;
+        match self.chunks.entry(id).or_insert_with(|| Chunk::Dense(
+            Costmap2D::new(
+                CHUNK_CELLS, CHUNK_CELLS, self.resolution,
+                id.x as f32 * size, id.y as f32 * size,
+                NO_INFORMATION
+            )
+        )) {
+            Chunk::Dense(c) => c
+        }
     }
 
     pub fn take_diff(&mut self) -> Vec<Diff> {
+        let n = CHUNK_CELLS as i64;
+        let (x_min, y_min) = self
+            .chunk_bounds()
+            .map_or((0, 0), |(x0, _, y0, _)| (x0 as i64 * n, y0 as i64 * n));
         std::mem::take(&mut self.pending)
+            .into_iter()
+            .filter_map(|(gx, gy, old, new)| {
+                Some(Diff { mx: u16::try_from(gx - x_min).ok()?, my: u16::try_from(gy - y_min).ok()?, old, new })
+            })
+            .collect()
     }
 
     /// Fuses `local` (lidar frame, just updated) using `tf` = lidar -> world.
@@ -319,20 +408,23 @@ impl GlobalMap {
             (cos * sx - sin * sy + tx, sin * sx + cos * sy + ty)
         };
 
-        let g = &mut self.grid;
-        let pending = &mut self.pending;
+        // draw a bounding box around the local costmap, and then convert that into 
+        // world coordinates, then iterate over these world coordinates and update their
+        // corresponding cells given information from local costmap
+        let res = self.resolution;
+        let mut pending = std::mem::take(&mut self.pending);
         let (x0, y0) = (l.origin_x + region.min_x as f32 * l.resolution, l.origin_y + region.min_y as f32 * l.resolution);
         let (x1, y1) = (l.origin_x + region.max_x as f32 * l.resolution, l.origin_y + region.max_y as f32 * l.resolution);
         let corners = [to_world(x0, y0), to_world(x1, y0), to_world(x0, y1), to_world(x1, y1)];
-        let cell = |w: f32, origin: f32, size: usize| ((w - origin) / g.resolution).floor().clamp(0.0, size as f32) as usize;
-        let gx0 = cell(corners.iter().map(|c| c.0).fold(f32::INFINITY, f32::min), g.origin_x, g.size_x);
-        let gx1 = cell(corners.iter().map(|c| c.0).fold(f32::NEG_INFINITY, f32::max), g.origin_x, g.size_x).saturating_add(1).min(g.size_x);
-        let gy0 = cell(corners.iter().map(|c| c.1).fold(f32::INFINITY, f32::min), g.origin_y, g.size_y);
-        let gy1 = cell(corners.iter().map(|c| c.1).fold(f32::NEG_INFINITY, f32::max), g.origin_y, g.size_y).saturating_add(1).min(g.size_y);
+        let cell = |w: f32| (w / res).floor() as i64;
+        let gx0 = cell(corners.iter().map(|c| c.0).fold(f32::INFINITY, f32::min));
+        let gx1 = cell(corners.iter().map(|c| c.0).fold(f32::NEG_INFINITY, f32::max)) + 1;
+        let gy0 = cell(corners.iter().map(|c| c.1).fold(f32::INFINITY, f32::min));
+        let gy1 = cell(corners.iter().map(|c| c.1).fold(f32::NEG_INFINITY, f32::max)) + 1;
 
         // world -> local cell coords (inverse of `to_world`) is affine, so walk
         // it incrementally along each row instead of transforming every cell.
-        let k = g.resolution / l.resolution;
+        let k = res / l.resolution;
         let (du, dv) = (cos * k, -sin * k);
         let (u_min, u_max) = (region.min_x as f32, region.max_x as f32);
         let (v_min, v_max) = (region.min_y as f32, region.max_y as f32);
@@ -345,37 +437,53 @@ impl GlobalMap {
             let (a, b) = ((lo - p0) / dp, (hi - p0) / dp);
             (a.min(b).floor().max(0.0), a.max(b).ceil() + 1.0)
         };
-        for gy in gy0..gy1 {
-            let (wx, wy) = g.map_to_world(gx0, gy);
-            let (dx, dy) = (wx - tx, wy - ty);
-            let u0 = (cos * dx + sin * dy + ox - l.origin_x) / l.resolution;
-            let v0 = (-sin * dx + cos * dy + oy - l.origin_y) / l.resolution;
-            let (ua, ub) = steps(u0, du, u_min, u_max);
-            let (va, vb) = steps(v0, dv, v_min, v_max);
-            let first = ua.max(va);
-            let last = ub.min(vb).min((gx1 - gx0) as f32);
-            if first >= last {
-                continue;
-            }
-            let (first, last) = (first as usize, last as usize);
-            let (mut u, mut v) = (u0 + first as f32 * du, v0 + first as f32 * dv);
-            let row = g.index(0, gy);
-            for gx in gx0 + first..gx0 + last {
-                if u >= u_min && u < u_max && v >= v_min && v < v_max {
-                    let c = l.data[v as usize * l.size_x + u as usize];
-                    let i = row + gx;
-                    let old = g.data[i];
-                    if c != NO_INFORMATION && c != old {
-                        g.data[i] = c;
-                        // we don't store -> NO_INFORMATION, cuz that is unncesscary
-                        pending.push(Diff{
-                            mx: gx as u16, my: gy as u16, old, new: c
-                        });
+        let n = CHUNK_CELLS as i64;
+        let mut writes: Vec<(usize, u8)> = Vec::new();
+        for cy in gy0.div_euclid(n)..=(gy1 - 1).div_euclid(n) {
+            for cx in gx0.div_euclid(n)..=(gx1 - 1).div_euclid(n) {
+                let id = ChunkId { x: cx as i32, y: cy as i32 };
+                let (x_lo, x_hi) = (gx0.max(cx * n), gx1.min((cx + 1) * n));
+                let (y_lo, y_hi) = (gy0.max(cy * n), gy1.min((cy + 1) * n));
+                let existing = self.chunks.get(&id).map(|Chunk::Dense(c)| c);
+                writes.clear();
+                for gy in y_lo..y_hi {
+                    let (wx, wy) = ((x_lo as f32 + 0.5) * res, (gy as f32 + 0.5) * res);
+                    let (dx, dy) = (wx - tx, wy - ty);
+                    let u0 = (cos * dx + sin * dy + ox - l.origin_x) / l.resolution;
+                    let v0 = (-sin * dx + cos * dy + oy - l.origin_y) / l.resolution;
+                    let (ua, ub) = steps(u0, du, u_min, u_max);
+                    let (va, vb) = steps(v0, dv, v_min, v_max);
+                    let first = ua.max(va);
+                    let last = ub.min(vb).min((x_hi - x_lo) as f32);
+                    if first >= last {
+                        continue;
+                    }
+                    let (first, last) = (first as i64, last as i64);
+                    let (mut u, mut v) = (u0 + first as f32 * du, v0 + first as f32 * dv);
+                    let row = (gy - cy * n) as usize * CHUNK_CELLS;
+                    for gx in x_lo + first..x_lo + last {
+                        if u >= u_min && u < u_max && v >= v_min && v < v_max {
+                            let c = l.data[v as usize * l.size_x + u as usize];
+                            let i = row + (gx - cx * n) as usize;
+                            let old = existing.map_or(NO_INFORMATION, |m| m.data[i]);
+                            if c != NO_INFORMATION && c != old {
+                                writes.push((i, c));
+                                // we don't store -> NO_INFORMATION, cuz that is unncesscary
+                                pending.push((gx, gy, old, c));
+                            }
+                        }
+                        u += du;
+                        v += dv;
                     }
                 }
-                u += du;
-                v += dv;
+                if !writes.is_empty() {
+                    let chunk = self.chunk_mut(id);
+                    for &(i, c) in &writes {
+                        chunk.data[i] = c;
+                    }
+                }
             }
         }
+        self.pending = pending;
     }
 }
