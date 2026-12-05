@@ -19,7 +19,7 @@ lidar:
       tail_layer_bytes: 0          #  Bytes of tail layer. thers is no tail layer if it is 0
 
 
-      min_distance: 0.2            #  Minimum distance of point cloud
+      min_distance: 1.5            #  Minimum distance of point cloud (m): drops the car's own returns (car radius)
       max_distance: 200            #  Maximum distance of point cloud
       use_lidar_clock: true        #  true--Use the lidar clock as the message timestamp
                                    #  false-- Use the system clock as the timestamp
@@ -51,7 +51,7 @@ costmap: # nav2 costmap.yaml names, see src/rslidar/node/costmap_2d.rs
   height: 50                       #  meters
   origin_x: -25.0
   origin_y: -25.0
-  robot_radius: 0.3
+  robot_radius: 1.5                #  car radius (m): inflation inscribed radius
   track_unknown_space: false
   clear_mode: full                 #  local map: full = latest scan only, fov = keep cells the scan didn't observe
   global_width: 100                #  world-frame global map (always fov-fused from the local map), meters
@@ -66,9 +66,9 @@ costmap: # nav2 costmap.yaml names, see src/rslidar/node/costmap_2d.rs
   min_obstacle_height: 0.0         #  above the ground (m); lower returns are treated as ground
   max_obstacle_height: 2.0         #  above the ground (m)
   obstacle_max_range: 15.0
-  obstacle_min_range: 0.2
+  obstacle_min_range: 1.5          #  car radius (m): closer returns never mark obstacles
   raytrace_max_range: 20.0
-  raytrace_min_range: 0.2
+  raytrace_min_range: 1.5          #  car radius (m): closer returns never clear cells
   clearing_az_res_deg: 0.4         #  must be >= lidar horizontal resolution
   inflation_radius: 0.55
   cost_scaling_factor: 10.0
