@@ -892,7 +892,7 @@ mod proto_tests {
     use super::*;
 
     fn header() -> Option<pb::Header> {
-        Some(pb::Header::new(1_700_000_000_123_456_789, "world", 7))
+        Some(pb::header(1_700_000_000_123_456_789, "world", 7))
     }
 
     #[test]

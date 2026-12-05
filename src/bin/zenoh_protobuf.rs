@@ -64,7 +64,7 @@ impl<'a> Topic<'a> {
 
     /// Header for the next message on this topic.
     fn header(&mut self, stamp_ns: u64, frame_id: &str) -> pb::Header {
-        let header = pb::Header::new(stamp_ns, frame_id, self.seq);
+        let header = pb::header(stamp_ns, frame_id, self.seq);
         self.seq += 1;
         header
     }
@@ -157,7 +157,7 @@ fn decode_pose(pose_cfg: &PoseConfig, payload: &[u8]) -> Option<(i64, Transform)
     if pose_key == POSE_KEY_LIDAR_WORLD {
         let msg = pb::Transform::decode(payload).ok()?;
         let stamp_ns = msg.header.as_ref().map_or(0, |h| h.stamp_ns) as i64;
-        let t = msg.translation.unwrap_or_default();
+        let t = msg.translation.unwrap_or(pb::Vector3 { x: 0.0, y: 0.0, z: 0.0 });
         let q = msg.rotation.unwrap_or(pb::Quaternion { x: 0.0, y: 0.0, z: 0.0, w: 1.0 });
         Some((stamp_ns, Transform {
             translation: NVector3::new(t.x as f32, t.y as f32, t.z as f32),
@@ -166,19 +166,16 @@ fn decode_pose(pose_cfg: &PoseConfig, payload: &[u8]) -> Option<(i64, Transform)
             )),
         }))
     } else if pose_key == POSE_KEY_ROBOT_WORLD {
-        let msg = pb::Pose2::decode(payload).ok()?;
-        // Pose2 carries no header, so stamp with local receive time.
-        let stamp_ns = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .ok()?
-            .as_nanos() as i64;
-        let t = msg.position.unwrap_or_default();
+        let msg = pb::Pose2Stamped::decode(payload).ok()?;
+        let stamp_ns = msg.header.as_ref().map_or(0, |h| h.stamp_ns) as i64;
+        let pose = msg.pose?;
+        let t = pose.position?;
         // Counterclockwise from +x, in (-pi, pi].
-        let rotation = NUnitQuaternion::from_axis_angle(&NVector3::z_axis(), msg.heading as f32);
+        let rotation = NUnitQuaternion::from_axis_angle(&NVector3::z_axis(), pose.heading as f32);
         // rear axle -> world, then lidar -> rear axle: buffer holds lidar -> world,
         // same as cev/sensors/pose_world.
         let world_from_robot = Transform {
-            translation: NVector3::new(t.x as f32, t.y as f32, 0.0), // no z-values?
+            translation: NVector3::new(t.x as f32, t.y as f32, msg.z_m.unwrap_or(0.0) as f32),
             rotation,
         };
         Some((stamp_ns, world_from_robot.then(&pose_cfg.robot_from_lidar)))

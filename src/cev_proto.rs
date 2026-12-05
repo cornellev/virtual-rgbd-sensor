@@ -1,9 +1,7 @@
-// Rust types generated from cev-interfaces `cev/interfaces/v1/lidar.proto`
-// (and the `common.proto` it imports) by build.rs. Published by the
-// `zenoh_protobuf` binary, decoded by `zenoh_viz --proto`.
+// Re-export of the shared cev-interfaces crate. `zenoh_protobuf` publishes
+// these messages; `zenoh_viz --proto` decodes them.
 
-include!(concat!(env!("OUT_DIR"), "/cev.interfaces.v1.rs"));
-
+pub use cev_interfaces::*;
 pub use prost::Message;
 
 /// Nanoseconds since the epoch from the driver's split (sec, nanosec) stamp.
@@ -12,8 +10,10 @@ pub fn stamp_ns(stamp_sec: i32, stamp_nanosec: u32) -> u64 {
     (stamp_sec as i64 * 1_000_000_000 + stamp_nanosec as i64).max(0) as u64
 }
 
-impl Header {
-    pub fn new(stamp_ns: u64, frame_id: impl Into<String>, seq: u64) -> Self {
-        Self { stamp_ns, frame_id: frame_id.into(), seq }
+pub fn header(stamp_ns: u64, frame_id: impl Into<String>, seq: u64) -> Header {
+    Header {
+        stamp_ns,
+        frame_id: frame_id.into(),
+        seq,
     }
 }
