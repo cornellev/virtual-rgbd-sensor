@@ -40,6 +40,7 @@ const DISTANCE_MAX_DEFAULT: f32 = 180.0;
 // lens center offset (RX/RY/RZ), RY is unused by the mechanical point formula
 const RX: f32 = 0.03498;
 const RZ: f32 = 0.0;
+const FRONT_SELF_MASK_RADIUS_M: f32 = 0.889; // 35 inches from the LiDAR origin.
 
 const BLK_TS_US: f64 = 55.56; // firing duration of one block, in microseconds
 const BLOCK_DURATION: f64 = BLK_TS_US / 1_000_000.0; // seconds
@@ -472,8 +473,13 @@ impl RsHeliosDecoder {
                     let y = -distance * cv * sh - RX * sh0; // spherical to cartesian
                     let y = if self.cfg.mirror_y { -y } else { y };
                     let z = distance * sin_centideg(angle_vert) + RZ;
-                    self.cfg.level * Vector3::new(x, y, z)
-                });
+                    // Car body is in front of the lidar. Mask in the sensor frame, before leveling.
+                    if x >= 0.0 && x.hypot(y) <= FRONT_SELF_MASK_RADIUS_M {
+                        return None;
+                    }
+                    Some(self.cfg.level * Vector3::new(x, y, z))
+                })
+                .flatten();
 
                 if let Some(p) = p.filter(|p| !height_filter_enabled || p.z >= min_height) {
                     let (x, y, z) = (p.x, p.y, p.z);
@@ -712,4 +718,78 @@ pub fn default_config_path() -> String {
     let mut p = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     p.push("src/rslidar/config/config.yaml");
     p.to_string_lossy().into_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn front_self_mask_filters_cloud_and_graph_without_losing_timestamps() {
+        // Raw distances use 2.5 mm steps; the lens offset puts 341/342 just
+        // inside/outside the 0.889 m boundary for a horizontal forward ray.
+        let cases = [
+            (0, 0, 341, true),
+            (0, 0, 342, false),
+            (4500, 0, 200, true),
+            (31500, 0, 200, true),
+            (8999, 0, 200, true),
+            (9001, 0, 200, false),
+            (18000, 0, 200, false),
+            (26999, 0, 200, false),
+            (27001, 0, 200, true),
+            (4500, 0, 360, false),
+            (0, 6000, 400, true), // 1 m slant range, but inside horizontally.
+        ];
+
+        for dense_points in [false, true] {
+            for mirror_y in [false, true] {
+                for (azimuth, elevation, raw_distance, masked) in cases {
+                    let mut cfg = DriverConfig::parse("use_lidar_clock: true\nmax_distance: 200\n");
+                    cfg.wait_for_difop = false;
+                    cfg.dense_points = dense_points;
+                    cfg.mirror_y = mirror_y;
+                    let params = Arc::new(Mutex::new(segmentation::SegParams::default()));
+                    let mut decoder = RsHeliosDecoder::new(&cfg, params);
+                    decoder.block_az_diff_const = 0; // Keep every synthetic ray at the case's azimuth.
+                    decoder.chan_angles = ChanAngles {
+                        vert: vec![elevation; LASER_NUM],
+                        horiz: vec![0; LASER_NUM],
+                        user_chan: (0..LASER_NUM as u16).collect(),
+                    };
+
+                    let mut packet = vec![0u8; MSOP_LEN];
+                    packet[..4].copy_from_slice(&MSOP_ID);
+                    packet[25] = 1; // LiDAR timestamp: one second.
+                    for blk in 0..BLOCKS_PER_PKT {
+                        let base = MSOP_HEADER_LEN + blk * MSOP_BLOCK_LEN;
+                        packet[base..base + 2].copy_from_slice(&BLOCK_ID);
+                        packet[base + 2..base + 4].copy_from_slice(&(azimuth as u16).to_be_bytes());
+                        for chan in 0..LASER_NUM {
+                            let cbase = base + 4 + chan * 3;
+                            packet[cbase..cbase + 2].copy_from_slice(&(raw_distance as u16).to_be_bytes());
+                            packet[cbase + 2] = 42;
+                        }
+                    }
+
+                    assert!(decoder.decode_msop(&packet).is_empty());
+                    let expected_len = if masked && dense_points { 0 } else { BLOCKS_PER_PKT * LASER_NUM };
+                    assert_eq!(decoder.points.len(), expected_len);
+                    for point in &decoder.points {
+                        assert_eq!(point.x.is_nan(), masked, "azimuth={azimuth}, distance={raw_distance}");
+                        assert_eq!(point.y.is_nan(), masked);
+                        assert_eq!(point.z.is_nan(), masked);
+                        assert_eq!(point.intensity, if masked { 0.0 } else { 42.0 });
+                    }
+                    let valid_nodes = decoder.range_graph.nodes.iter().filter(|n| n.valid).count();
+                    assert_eq!(valid_nodes, if masked { 0 } else { LASER_NUM });
+                    for node in decoder.range_graph.nodes.iter().filter(|n| n.valid) {
+                        assert!(decoder.points[node.point_idx as usize].x.is_finite());
+                    }
+                    let last_ts = 1.0 + (BLOCKS_PER_PKT - 1) as f64 * BLOCK_DURATION + decoder.chan_tss[LASER_NUM - 1];
+                    assert!((decoder.prev_point_ts - last_ts).abs() < 1e-9);
+                }
+            }
+        }
+    }
 }
