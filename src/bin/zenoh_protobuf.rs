@@ -231,6 +231,8 @@ fn run_decoder(
     let cfg = DriverConfig::parse(&text);
     let costmap_params = parse_costmap_params(&text);
     let pose_cfg = PoseConfig::parse(&text);
+    // levelled lidar -> lidar, applied before the lidar -> world pose
+    let unlevel = Transform { translation: NVector3::zeros(), rotation: cfg.level.inverse() };
     let pose_cfg_in = pose_cfg.clone();
 
     if cfg.lidar_type != "RSHELIOS" {
@@ -305,7 +307,9 @@ fn run_decoder(
                     let lidar_frame = cloud.header.frame_id.clone();
 
                     let tf = interpolate_pose(&poses.lock().unwrap(), stamp as i64)
-                        .unwrap_or_else(Transform::identity);
+                        .unwrap_or_else(Transform::identity)
+                        // points arrive levelled (DriverConfig::level), so undo that first
+                        .then(&unlevel);
 
                     // local costmap, lidar frame
                     let costmap_start = Instant::now();

@@ -50,6 +50,10 @@ pub struct DriverConfig {
     pub wait_for_difop: bool,
     pub frame_id: String,
     pub mirror_y: bool,
+    /// Roll + pitch of the LiDAR relative to the ground (see `level_rotation`).
+    /// The decoder applies it to every point, so everything downstream (height
+    /// filter, ground segmentation, clustering, costmap) sees z as true up.
+    pub level: UnitQuaternion<f32>,
 
     // Offline playback: when `pcap_path` is set, MSOP/DIFOP packets are read
     // from that capture instead of live UDP sockets. `pcap_rate` scales
@@ -79,6 +83,7 @@ impl DriverConfig {
             wait_for_difop: true,
             frame_id: find_scalar(text, "ros_frame_id").unwrap_or_else(|| "rslidar".into()),
             mirror_y: scalar_or(text, "mirror_y", false),
+            level: level_rotation(text),
             pcap_path: find_scalar(text, "pcap_path"),
             pcap_rate: scalar_or(text, "pcap_rate", 1.0f32),
             pcap_repeat: scalar_or(text, "pcap_repeat", false),
@@ -128,6 +133,15 @@ pub fn parse_seg_params(text: &str) -> segmentation::SegParams {
         min_height: costmap.min_obstacle_height - costmap.sensor_z,
         ..d
     }
+}
+
+/// Rotation from the LiDAR frame to the "levelled" LiDAR frame: same origin
+/// and heading, but z along true up. Only the mount's roll and pitch, since the
+/// robot frame is assumed parallel to the ground; yaw and translation are left
+/// to the world transform. p_level = level * p_lidar.
+pub fn level_rotation(text: &str) -> UnitQuaternion<f32> {
+    let deg = |key: &str| scalar_or(text, key, 0.0f32).to_radians();
+    UnitQuaternion::from_euler_angles(deg("lidar_roll_deg"), deg("lidar_pitch_deg"), 0.0)
 }
 
 pub const POSE_KEY_LIDAR_WORLD: &str = "cev/sensors/pose_world";

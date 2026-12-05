@@ -41,7 +41,8 @@ pub fn aggregate_clusters(g_r: &RangeGraph) -> Vec<ClusterFeatures> {
     let mut accs: HashMap<i32, Accum> = HashMap::new();
 
     for node in &g_r.nodes {
-        if !node.valid || node.beta == -1 {
+        // < 0: unclustered (-1) or ground (GROUND_ID)
+        if !node.valid || node.beta < 0 {
             continue;
         }
         let acc = accs.entry(node.beta).or_insert_with(Accum::new);
@@ -210,7 +211,8 @@ impl Tracker {
 
 // rewrite nodes' beta to newly assigned id
 pub fn relabel(g_r: &mut RangeGraph, ids: &HashMap<i32, u32>) {
-    for n in g_r.nodes.iter_mut().filter(|n| n.valid && n.beta != -1) {
+    // only real clusters: leaves -1 and GROUND_ID untouched
+    for n in g_r.nodes.iter_mut().filter(|n| n.valid && n.beta >= 0) {
         n.beta = ids.get(&n.beta).map_or(-1, |&id| id as i32);
     }
 }

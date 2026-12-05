@@ -3,6 +3,7 @@
 #![allow(dead_code)]
 
 use crate::segmentation;
+use nalgebra::Vector3;
 use crate::costmap_2d;
 
 pub use crate::config::*;
@@ -432,6 +433,8 @@ impl RsHeliosDecoder {
                         (p.seg_enabled, p.th_d, p.th_z_deg, p.th_v_base, p.th_v_slope, p.min_cluster_points, p.min_gap_m)
                     };
                     if seg_enabled {
+                        // Ground first, so both segmentation passes skip it.
+                        crate::ground_seg::label_ground(&mut finished_graph);
                         finished_graph.first_segmentation(&mut self.set_graph, th_d, th_z_deg.to_radians(), min_gap_m);
                         self.set_graph.second_segmentation(&mut finished_graph, th_v_base, th_v_slope, min_cluster_points);
                     }
@@ -454,15 +457,11 @@ impl RsHeliosDecoder {
                 let angle_vert = self.chan_angles.vert[chan];
                 let angle_horiz_final = angle_horiz + self.chan_angles.horiz[chan];
                 let distance = dist_raw as f32 * DISTANCE_RES;
-                // Computed before the filter check (not just inside it, like
-                // x/y) since z alone -- not x or y -- is what the height
-                // filter below needs to decide inclusion.
-                let z = distance * sin_centideg(angle_vert) + RZ;
-
-                if self.distance_section.contains(distance)
-                    && self.scan_section.contains(angle_horiz_final)
-                    && (!height_filter_enabled || z >= min_height)
-                {
+                let in_range = self.distance_section.contains(distance)
+                    && self.scan_section.contains(angle_horiz_final);
+                // Levelled point (z = true up, see DriverConfig::level), computed
+                // before the height filter since the filter needs levelled z.
+                let p = in_range.then(|| {
                     let cv = cos_centideg(angle_vert);
                     let ch = cos_centideg(angle_horiz_final);
                     let sh = sin_centideg(angle_horiz_final);
@@ -472,11 +471,17 @@ impl RsHeliosDecoder {
                     let x = distance * cv * ch + RX * ch0;
                     let y = -distance * cv * sh - RX * sh0; // spherical to cartesian
                     let y = if self.cfg.mirror_y { -y } else { y };
+                    let z = distance * sin_centideg(angle_vert) + RZ;
+                    self.cfg.level * Vector3::new(x, y, z)
+                });
 
+                if let Some(p) = p.filter(|p| !height_filter_enabled || p.z >= min_height) {
+                    let (x, y, z) = (p.x, p.y, p.z);
                     let ring = self.chan_angles.user_chan[chan] as usize;
                     let point_idx = self.points.len() as i32;
                     self.range_graph.insert(
                         ring,
+                        angle_vert, // centidegrees, straight from DIFOP calibration
                         azimuth_round(angle_horiz_final),
                         x, y, z, intensity.into(),
                         distance,

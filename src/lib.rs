@@ -6,6 +6,9 @@ pub mod rslidar_sdk_node;
 #[path = "rslidar/node/segmentation.rs"]
 pub mod segmentation;
 
+#[path = "rslidar/ground_seg/lib.rs"]
+pub mod ground_seg;
+
 #[path = "rslidar/node/tracking.rs"]
 pub mod tracking;
 

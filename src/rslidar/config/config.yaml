@@ -19,7 +19,7 @@ lidar:
       tail_layer_bytes: 0          #  Bytes of tail layer. thers is no tail layer if it is 0
 
 
-      min_distance: 0.0            #  Minimum distance of point cloud
+      min_distance: 0.2            #  Minimum distance of point cloud
       max_distance: 200            #  Maximum distance of point cloud
       use_lidar_clock: true        #  true--Use the lidar clock as the message timestamp
                                    #  false-- Use the system clock as the timestamp
@@ -62,7 +62,7 @@ costmap: # nav2 costmap.yaml names, see src/rslidar/node/costmap_2d.rs
   sensor_y: 0.0
   sensor_z: 0.6                  #  LiDAR mount height above the ground (m). The only place it's set:
                                    #  the driver ground filter, costmap and zenoh_viz all derive from it
-  height_filter_enabled: true      #  drop ground returns (below min_obstacle_height) in the driver, before segmentation
+  height_filter_enabled: false      #  drop ground returns (below min_obstacle_height) in the driver, before segmentation
   min_obstacle_height: 0.0         #  above the ground (m); lower returns are treated as ground
   max_obstacle_height: 2.0         #  above the ground (m)
   obstacle_max_range: 15.0
@@ -74,8 +74,8 @@ costmap: # nav2 costmap.yaml names, see src/rslidar/node/costmap_2d.rs
   cost_scaling_factor: 10.0
 
 pose:
-  pose_key: cev/sensors/pose_world # cev/sensors/pose_world: lidar -> world pose (mount below is ignored)
-                                   # cev/localization/pose: rear axle -> world Pose2 (mount below is applied)
+  pose_key: cev/localization/pose # cev/sensors/pose_world: lidar -> world pose (only roll/pitch below are used)
+                                   # cev/localization/pose: rear axle -> world Pose2 (whole mount below is applied)
   # LiDAR mount in the robot frame (origin at rear axle; x fwd, y left, z up).
   # Applied as p_robot = R * p_lidar + t, R = Rz(yaw) * Ry(pitch) * Rx(roll).
   lidar_x: 0.5461                  #  m (21.5 in ahead of the rear axle)
@@ -83,4 +83,7 @@ pose:
   lidar_z: 0.9652                  #  m (38 in above the rear axle)
   lidar_roll_deg: 0.0
   lidar_pitch_deg: 3.0             #  + = pitched forward (nose down) toward the ground
+                                   #  roll/pitch also level every point in the driver (robot frame assumed
+                                   #  parallel to the ground), so height filter + ground seg see true up.
+                                   #  For sim pcaps set these to the sim mount's tilt (0 if level).
   lidar_yaw_deg: 0.0
