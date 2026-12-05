@@ -13,7 +13,6 @@ use nalgebra::{Quaternion as NQuaternion, UnitQuaternion as NUnitQuaternion, Vec
 
 type RslidarShmProvider = ShmProvider<PosixShmProviderBackend>;
 const SHM_POOL_SIZE: usize = 64 * 1024 * 1024;
-const POSE_KEY: &str = "cev/sensors/pose_world";
 const POSE_BUFFER_LEN: usize = 1024;
 /// The global map changes slowly and is large, so it goes out at 1 Hz.
 const GLOBAL_PUBLISH_EVERY: u64 = 10;
@@ -28,6 +27,7 @@ use virtual_rgbd_sensor::rslidar_sdk_node::{
     DriverConfig, RawPacket, RsHeliosDecoder, default_config_path,
     parse_costmap_params, parse_seg_params, spawn_packet_source,
 };
+use virtual_rgbd_sensor::config::{PoseConfig, POSE_KEY_LIDAR_WORLD, POSE_KEY_ROBOT_WORLD};
 use virtual_rgbd_sensor::transform::{interpolate_pose, PoseBuffer, Transform};
 
 use std::collections::VecDeque;
@@ -132,19 +132,42 @@ fn build_segmented_data(cloud_data: &[u8], point_cluster: &[i32]) -> Vec<u8> {
     data
 }
 
-fn decode_pose(payload: &[u8]) -> Option<(i64, Transform)> {
-    if payload.len() < 40 {
-        return None;
+fn decode_pose(pose_cfg: &PoseConfig, payload: &[u8]) -> Option<(i64, Transform)> {
+    let pose_key = pose_cfg.pose_key.as_str();
+    // localization: x, y, z, heading (radian, yaw)
+    // the assumption is that pose should be the transformation from robot -> world
+    if pose_key == POSE_KEY_LIDAR_WORLD {
+        if payload.len() < 40 {
+            return None;
+        }
+        let f32_at = |i: usize| f32::from_le_bytes(payload[i..i + 4].try_into().unwrap());
+        let sec = i32::from_le_bytes(payload[0..4].try_into().unwrap()) as i64;
+        let nanosec = u32::from_le_bytes(payload[4..8].try_into().unwrap()) as i64;
+        Some((sec * 1_000_000_000 + nanosec, Transform {
+            translation: NVector3::new(f32_at(12), f32_at(16), f32_at(20)),
+            rotation: NUnitQuaternion::from_quaternion(NQuaternion::new(
+                f32_at(36), f32_at(24), f32_at(28), f32_at(32),
+            )),
+        }))
+    } else if pose_key == POSE_KEY_ROBOT_WORLD {
+        if payload.len() < 28 {
+            return None;
+        }
+        let f32_at = |i: usize| f32::from_le_bytes(payload[i..i + 4].try_into().unwrap());
+        let sec = i32::from_le_bytes(payload[0..4].try_into().unwrap()) as i64;
+        let nanosec = u32::from_le_bytes(payload[4..8].try_into().unwrap()) as i64;
+        // Counterclockwise from +x, in (-pi, pi].
+        let rotation = NUnitQuaternion::from_axis_angle(&NVector3::z_axis(), f32_at(24));
+        // rear axle -> world, then lidar -> rear axle: buffer holds lidar -> world,
+        // same as cev/sensors/pose_world.
+        let world_from_robot = Transform {
+            translation: NVector3::new(f32_at(12), f32_at(16), f32_at(20)),
+            rotation,
+        };
+        Some((sec * 1_000_000_000 + nanosec, world_from_robot.then(&pose_cfg.robot_from_lidar)))
+    } else {
+        None
     }
-    let f32_at = |i: usize| f32::from_le_bytes(payload[i..i + 4].try_into().unwrap());
-    let sec = i32::from_le_bytes(payload[0..4].try_into().unwrap()) as i64;
-    let nanosec = u32::from_le_bytes(payload[4..8].try_into().unwrap()) as i64;
-    Some((sec * 1_000_000_000 + nanosec, Transform {
-        translation: NVector3::new(f32_at(12), f32_at(16), f32_at(20)),
-        rotation: NUnitQuaternion::from_quaternion(NQuaternion::new(
-            f32_at(36), f32_at(24), f32_at(28), f32_at(32),
-        )),
-    }))
 }
 
 fn encode_pose(header: &Header, tf: &Transform) -> Vec<u8> {
@@ -200,6 +223,8 @@ fn run_decoder(
     };
     let cfg = DriverConfig::parse(&text);
     let costmap_params = parse_costmap_params(&text);
+    let pose_cfg = PoseConfig::parse(&text);
+    let pose_cfg_in = pose_cfg.clone();
 
     if cfg.lidar_type != "RSHELIOS" {
         eprintln!(
@@ -261,10 +286,10 @@ fn run_decoder(
     let poses: PoseBuffer = Arc::new(Mutex::new(VecDeque::new()));
     let poses_in = Arc::clone(&poses);
     let _pose_subscriber = session
-        .declare_subscriber(POSE_KEY)
+        .declare_subscriber(&pose_cfg.pose_key)
         .callback(move |sample| {
             let payload = sample.payload().to_bytes();
-            if let Some(pose) = decode_pose(&payload) {
+            if let Some(pose) = decode_pose(&pose_cfg_in, &payload) {
                 let mut buf = poses_in.lock().unwrap();
                 if buf.len() == POSE_BUFFER_LEN {
                     buf.pop_front();
@@ -279,7 +304,7 @@ fn run_decoder(
         })
         .wait()
         .unwrap_or_else(|error| {
-            eprintln!("zenoh_test: failed to subscribe to {POSE_KEY}: {error}");
+            eprintln!("zenoh_test: failed to subscribe to {}: {error}", pose_cfg.pose_key);
             std::process::exit(1)
         });
 

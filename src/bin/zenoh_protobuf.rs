@@ -23,6 +23,7 @@ use virtual_rgbd_sensor::rslidar_sdk_node::{
 };
 use virtual_rgbd_sensor::segmentation;
 use virtual_rgbd_sensor::tracking::{aggregate_clusters, relabel, Tracker};
+use virtual_rgbd_sensor::config::{PoseConfig, POSE_KEY_LIDAR_WORLD, POSE_KEY_ROBOT_WORLD};
 use virtual_rgbd_sensor::transform::{interpolate_pose, PoseBuffer, Transform};
 use virtual_rgbd_sensor::visualize::*;
 
@@ -31,7 +32,6 @@ use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-const POSE_KEY: &str = "cev/sensors/pose_world";
 const POSE_BUFFER_LEN: usize = 1024;
 /// The global map changes slowly and is large, so it goes out at 1 Hz.
 const GLOBAL_PUBLISH_EVERY: u64 = 10;
@@ -152,17 +152,39 @@ fn encode_pose(header: pb::Header, tf: &Transform) -> pb::Transform {
 
 /// `cev/sensors/pose_world` as a protobuf `Transform`. Missing translation
 /// defaults to zero; missing rotation to identity.
-fn decode_pose(payload: &[u8]) -> Option<(i64, Transform)> {
-    let msg = pb::Transform::decode(payload).ok()?;
-    let stamp_ns = msg.header.as_ref().map_or(0, |h| h.stamp_ns) as i64;
-    let t = msg.translation.unwrap_or_default();
-    let q = msg.rotation.unwrap_or(pb::Quaternion { x: 0.0, y: 0.0, z: 0.0, w: 1.0 });
-    Some((stamp_ns, Transform {
-        translation: NVector3::new(t.x as f32, t.y as f32, t.z as f32),
-        rotation: NUnitQuaternion::from_quaternion(NQuaternion::new(
-            q.w as f32, q.x as f32, q.y as f32, q.z as f32,
-        )),
-    }))
+fn decode_pose(pose_cfg: &PoseConfig, payload: &[u8]) -> Option<(i64, Transform)> {
+    let pose_key = pose_cfg.pose_key.as_str();
+    if pose_key == POSE_KEY_LIDAR_WORLD {
+        let msg = pb::Transform::decode(payload).ok()?;
+        let stamp_ns = msg.header.as_ref().map_or(0, |h| h.stamp_ns) as i64;
+        let t = msg.translation.unwrap_or_default();
+        let q = msg.rotation.unwrap_or(pb::Quaternion { x: 0.0, y: 0.0, z: 0.0, w: 1.0 });
+        Some((stamp_ns, Transform {
+            translation: NVector3::new(t.x as f32, t.y as f32, t.z as f32),
+            rotation: NUnitQuaternion::from_quaternion(NQuaternion::new(
+                q.w as f32, q.x as f32, q.y as f32, q.z as f32,
+            )),
+        }))
+    } else if pose_key == POSE_KEY_ROBOT_WORLD {
+        let msg = pb::Pose2::decode(payload).ok()?;
+        // Pose2 carries no header, so stamp with local receive time.
+        let stamp_ns = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()?
+            .as_nanos() as i64;
+        let t = msg.position.unwrap_or_default();
+        // Counterclockwise from +x, in (-pi, pi].
+        let rotation = NUnitQuaternion::from_axis_angle(&NVector3::z_axis(), msg.heading as f32);
+        // rear axle -> world, then lidar -> rear axle: buffer holds lidar -> world,
+        // same as cev/sensors/pose_world.
+        let world_from_robot = Transform {
+            translation: NVector3::new(t.x as f32, t.y as f32, 0.0), // no z-values?
+            rotation,
+        };
+        Some((stamp_ns, world_from_robot.then(&pose_cfg.robot_from_lidar)))
+    } else {
+        None
+    }
 }
 
 /// `cloud_data`'s XYZI points (see `POINT_STEP`) with each point's cluster id
@@ -208,6 +230,8 @@ fn run_decoder(
         .map_err(|e| anyhow::anyhow!("read config {config_path}: {e}"))?;
     let cfg = DriverConfig::parse(&text);
     let costmap_params = parse_costmap_params(&text);
+    let pose_cfg = PoseConfig::parse(&text);
+    let pose_cfg_in = pose_cfg.clone();
 
     if cfg.lidar_type != "RSHELIOS" {
         eprintln!(
@@ -239,10 +263,10 @@ fn run_decoder(
     let poses: PoseBuffer = Arc::new(Mutex::new(VecDeque::new()));
     let poses_in = Arc::clone(&poses);
     let _pose_subscriber = session
-        .declare_subscriber(POSE_KEY)
+        .declare_subscriber(&pose_cfg.pose_key)
         .callback(move |sample| {
             let payload = sample.payload().to_bytes();
-            if let Some(pose) = decode_pose(&payload) {
+            if let Some(pose) = decode_pose(&pose_cfg_in, &payload) {
                 let mut buf = poses_in.lock().unwrap();
                 if buf.len() == POSE_BUFFER_LEN {
                     buf.pop_front();
@@ -258,7 +282,7 @@ fn run_decoder(
             }
         })
         .wait()
-        .map_err(|e| anyhow::anyhow!("subscribe to {POSE_KEY}: {e}"))?;
+        .map_err(|e| anyhow::anyhow!("subscribe to {}: {e}", pose_cfg.pose_key))?;
 
     let mut costmap = costmap_2d::Costmap::new(&costmap_params);
     let mut decoder = RsHeliosDecoder::new(&cfg, seg_params);

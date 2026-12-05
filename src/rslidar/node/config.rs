@@ -4,6 +4,8 @@
 
 use crate::costmap_2d;
 use crate::segmentation;
+use crate::transform::Transform;
+use nalgebra::{UnitQuaternion, Vector3};
 
 /// Finds a `<key>: <value>` line anywhere in the file and returns the value
 /// with any trailing `# comment` stripped. Good enough for config.yaml's flat
@@ -125,5 +127,38 @@ pub fn parse_seg_params(text: &str) -> segmentation::SegParams {
         height_filter_enabled: scalar_or(text, "height_filter_enabled", d.height_filter_enabled),
         min_height: costmap.min_obstacle_height - costmap.sensor_z,
         ..d
+    }
+}
+
+pub const POSE_KEY_LIDAR_WORLD: &str = "cev/sensors/pose_world";
+pub const POSE_KEY_ROBOT_WORLD: &str = "cev/localization/pose";
+
+/// The `pose:` block of config.yaml: which zenoh key to take poses from, and
+/// the LiDAR mount (lidar -> robot/rear axle) used when that key carries the
+/// robot's pose rather than the LiDAR's.
+#[derive(Clone, Debug)]
+pub struct PoseConfig {
+    pub pose_key: String,
+    pub robot_from_lidar: Transform,
+}
+
+impl PoseConfig {
+    pub fn parse(text: &str) -> Self {
+        let deg = |key: &str| scalar_or(text, key, 0.0f32).to_radians();
+        Self {
+            pose_key: find_scalar(text, "pose_key").unwrap_or_else(|| POSE_KEY_LIDAR_WORLD.into()),
+            robot_from_lidar: Transform {
+                translation: Vector3::new(
+                    scalar_or(text, "lidar_x", 0.0f32),
+                    scalar_or(text, "lidar_y", 0.0f32),
+                    scalar_or(text, "lidar_z", 0.0f32),
+                ),
+                rotation: UnitQuaternion::from_euler_angles(
+                    deg("lidar_roll_deg"),
+                    deg("lidar_pitch_deg"),
+                    deg("lidar_yaw_deg"),
+                ),
+            },
+        }
     }
 }

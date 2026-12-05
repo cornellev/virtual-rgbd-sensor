@@ -72,3 +72,15 @@ costmap: # nav2 costmap.yaml names, see src/rslidar/node/costmap_2d.rs
   clearing_az_res_deg: 0.4         #  must be >= lidar horizontal resolution
   inflation_radius: 0.55
   cost_scaling_factor: 10.0
+
+pose:
+  pose_key: cev/sensors/pose_world # cev/sensors/pose_world: lidar -> world pose (mount below is ignored)
+                                   # cev/localization/pose: rear axle -> world Pose2 (mount below is applied)
+  # LiDAR mount in the robot frame (origin at rear axle; x fwd, y left, z up).
+  # Applied as p_robot = R * p_lidar + t, R = Rz(yaw) * Ry(pitch) * Rx(roll).
+  lidar_x: 0.5461                  #  m (21.5 in ahead of the rear axle)
+  lidar_y: 0.0                     #  m
+  lidar_z: 0.9652                  #  m (38 in above the rear axle)
+  lidar_roll_deg: 0.0
+  lidar_pitch_deg: 3.0             #  + = pitched forward (nose down) toward the ground
+  lidar_yaw_deg: 0.0
