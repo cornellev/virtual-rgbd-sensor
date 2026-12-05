@@ -1,6 +1,7 @@
 import json
 import socket
 import struct
+import sys
 import time
 from pathlib import Path
 from scipy.spatial.transform import Rotation
@@ -123,6 +124,50 @@ def encode_pose(stamp_ns_value, lidar_to_world):
     tx, ty, tz = translation
     return struct.pack("<iII7f", stamp_sec, stamp_nanosec, 0, tx, ty, tz, x, y, z, w)
 
+# --- protobuf wire format, hand-rolled for the one message replay publishes.
+# cev-interfaces' generated Python doesn't cover lidar.proto yet, and a
+# Transform is small enough that pulling in codegen isn't worth it.
+
+def _varint(n):
+    out = bytearray()
+    while True:
+        byte = n & 0x7F
+        n >>= 7
+        if n:
+            out.append(byte | 0x80)
+        else:
+            out.append(byte)
+            return bytes(out)
+
+
+def _field_varint(field, n):
+    return _varint(field << 3 | 0) + _varint(n)
+
+
+def _field_double(field, v):
+    return _varint(field << 3 | 1) + struct.pack("<d", v)
+
+
+def _field_bytes(field, data):
+    return _varint(field << 3 | 2) + _varint(len(data)) + data
+
+
+def encode_pose_proto(stamp_ns_value, lidar_to_world, seq, frame_id="world"):
+    """`cev.interfaces.v1.Transform` (lidar.proto): Header header = 1
+    {uint64 stamp_ns = 1, string frame_id = 2, uint64 seq = 3},
+    Vector3 translation = 2 {double x, y, z}, Quaternion rotation = 3
+    {double x, y, z, w}. Decoded by `decode_pose` in zenoh_protobuf.rs."""
+    translation, (w, x, y, z) = lidar_to_world
+    header = (
+        _field_varint(1, stamp_ns_value)
+        + _field_bytes(2, frame_id.encode())
+        + _field_varint(3, seq)
+    )
+    vec = b"".join(_field_double(i + 1, v) for i, v in enumerate(translation))
+    quat = b"".join(_field_double(i + 1, v) for i, v in enumerate((x, y, z, w)))
+    return _field_bytes(1, header) + _field_bytes(2, vec) + _field_bytes(3, quat)
+
+
 def invert(transform):
     """Inverse of a (translation, rotation) transform: if T maps A -> B,
     invert(T) maps B -> A."""
@@ -132,6 +177,11 @@ def invert(transform):
     return (-rt[0], -rt[1], -rt[2]), q_inv
 
 def main():
+    """Usage: python replay.py [--proto]. --proto publishes pose_world as a
+    lidar.proto Transform (for zenoh_protobuf) instead of the 40-byte raw
+    layout (for zenoh_wrapper)."""
+    proto = "--proto" in sys.argv[1:]
+    print(f"replay: pose_world as {'protobuf Transform' if proto else '40-byte raw layout'}", flush=True)
     mount, events = load_mount_and_poses()
     load_packets(events)
     events.sort(key=lambda item: (item[0], item[1]))
@@ -162,7 +212,10 @@ def main():
             stamp_ns_value, body_to_world = item
             lidar_to_world = compose(body_to_world, mount)
             # world_to_lidar = invert(lidar_to_world)
-            publisher.put(encode_pose(stamp_ns_value, lidar_to_world))
+            if proto:
+                publisher.put(encode_pose_proto(stamp_ns_value, lidar_to_world, poses))
+            else:
+                publisher.put(encode_pose(stamp_ns_value, lidar_to_world))
             poses += 1
     time.sleep(0.3)
     session.close()
